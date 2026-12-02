@@ -24,8 +24,8 @@ Update any stored or hard-coded vendor strings that relied on the old format.
   counted from the first unanswered poll, is reset to sequence number 0 so
   communication restarts cleanly when it comes back. The ACU does not reset a
   PD that answers every poll, even on a slow bus where its polls are more than
-  8s apart. Per OSDP 2.2 section 5.7 the PD itself still goes offline in that
-  case, so a poll round should be kept under 8s (CB-319)
+  8s apart. Per OSDP 2.2 § 5.7 the PD itself still goes offline in that case,
+  so a poll round should be kept under 8s (CB-319)
 - `Jeff.Device.reset/1` no longer sets `last_valid_reply` to `0`. It keeps the
   time of the PD's last valid reply, so consumers keep an accurate "last seen"
   time across NAK and offline resets. A PD that was offline stays offline until

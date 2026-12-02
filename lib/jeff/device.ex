@@ -15,7 +15,7 @@ defmodule Jeff.Device do
   polls of one PD can exceed the threshold; an ACU reset there would restart a
   secure PD's CHLNG/SCRYPT handshake on every turn, so it would never complete.
 
-  The 8s threshold comes from OSDP 2.2 section 5.7: the PD considers its
+  The 8s threshold comes from OSDP 2.2 § 5.7: the PD considers its
   communication offline if the period between messages to which it responds
   exceeds 8 seconds, and both sides reset the connection. So the PD resets
   itself when its polls are more than 8s apart, whatever the ACU does. Every
@@ -129,7 +129,7 @@ defmodule Jeff.Device do
   sequence) and the PD has left polls unanswered for longer than the offline
   threshold, counted from the first unanswered poll (`unanswered_since`). See
   "Offline detection and reset" in the module doc for why silence is timed this
-  way and how it relates to OSDP 2.2 section 5.7.
+  way and how it relates to OSDP 2.2 § 5.7.
 
   The reset keeps `last_valid_reply` (see `reset/1`), so the PD stays offline
   until it sends a new valid reply. A PD already at sequence 0 is left alone, so
