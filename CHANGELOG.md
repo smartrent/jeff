@@ -5,6 +5,9 @@
 - Replies whose checksum or CRC does not match their contents are now
   discarded and handled as no reply. Previously a corrupted reply counted as
   valid and advanced the PD's sequence number (CB-331)
+- A corrupted reply now makes `Jeff.ACU.send_command_oob/4` return
+  `{:error, :timeout}` and `Jeff.ACU.check_address/2` return `:error`.
+  Previously both could treat the corrupted reply as a real one (CB-331)
 
 ## [v0.6.0] - 2026-11-23
 

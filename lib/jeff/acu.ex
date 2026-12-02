@@ -128,7 +128,8 @@ defmodule Jeff.ACU do
         {:error, :timeout} ->
           :timeout
 
-        # Something answered at this address, so it is not free
+        # Something answered at this address, but the reply was corrupted, so
+        # whether a usable device is there cannot be determined
         {:error, :bad_check} ->
           :error
 
