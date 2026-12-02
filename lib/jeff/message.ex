@@ -263,6 +263,39 @@ defmodule Jeff.Message do
     %{message | check: check}
   end
 
+  @doc """
+  Returns true when a raw frame's trailing check bytes match its contents.
+
+  The check scheme (checksum or CRC) is read from the frame's control byte.
+  The frame must be exactly as long as its length field says.
+  """
+  @spec valid_check?(binary()) :: boolean()
+  def valid_check?(<<@som, _address, length::size(16)-little, control, _rest::binary>> = bytes)
+      when byte_size(bytes) == length do
+    <<_::5, crc?::1, _::2>> = <<control>>
+    do_valid_check?(bytes, length, crc? == 1)
+  end
+
+  def valid_check?(_bytes), do: false
+
+  # Smallest frame: SOM, address, 2 length bytes, control, code, 1-2 check bytes.
+  # binary_part/3 is used instead of a size(var) pattern: Elixir 1.20 requires
+  # size(^var) there, but Elixir 1.13 and 1.14 reject the pin.
+  defp do_valid_check?(bytes, length, true = _crc?) when length >= 8 do
+    body = binary_part(bytes, 0, length - 2)
+    <<check::size(16)-little>> = binary_part(bytes, length - 2, 2)
+    crc(body) == check
+  end
+
+  defp do_valid_check?(bytes, length, false = _crc?) when length >= 7 do
+    body = binary_part(bytes, 0, length - 1)
+    <<check>> = binary_part(bytes, length - 1, 1)
+    # checksum/1 returns 256 instead of 0 when the byte sum is a multiple of 256
+    Bitwise.band(checksum(body), 0xFF) == check
+  end
+
+  defp do_valid_check?(_bytes, _length, _crc?), do: false
+
   @spec start_of_message() :: 0x53
   def start_of_message(), do: @som
 end
