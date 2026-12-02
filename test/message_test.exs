@@ -121,7 +121,8 @@ defmodule MessageTest do
     test "rejects frames with corrupted check bytes" do
       for frame <- [@crc_frame, @checksum_frame] do
         size = byte_size(frame) - 1
-        <<body::binary-size(^size), last>> = frame
+        body = binary_part(frame, 0, size)
+        <<last>> = binary_part(frame, size, 1)
         refute Message.valid_check?(<<body::binary, Bitwise.bxor(last, 0xFF)>>)
       end
     end

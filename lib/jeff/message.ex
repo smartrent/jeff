@@ -279,15 +279,17 @@ defmodule Jeff.Message do
   def valid_check?(_bytes), do: false
 
   # Smallest frame: SOM, address, 2 length bytes, control, code, 1-2 check bytes.
+  # binary_part/3 is used instead of a size(var) pattern: Elixir 1.20 requires
+  # size(^var) there, but Elixir 1.13 and 1.14 reject the pin.
   defp do_valid_check?(bytes, length, true = _crc?) when length >= 8 do
-    body_size = length - 2
-    <<body::binary-size(^body_size), check::size(16)-little>> = bytes
+    body = binary_part(bytes, 0, length - 2)
+    <<check::size(16)-little>> = binary_part(bytes, length - 2, 2)
     crc(body) == check
   end
 
   defp do_valid_check?(bytes, length, false = _crc?) when length >= 7 do
-    body_size = length - 1
-    <<body::binary-size(^body_size), check>> = bytes
+    body = binary_part(bytes, 0, length - 1)
+    <<check>> = binary_part(bytes, length - 1, 1)
     # checksum/1 returns 256 instead of 0 when the byte sum is a multiple of 256
     Bitwise.band(checksum(body), 0xFF) == check
   end
