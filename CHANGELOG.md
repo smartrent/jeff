@@ -1,5 +1,10 @@
 ## Unreleased
 
+### Added
+
+- `Jeff.ACU.start_link/1` accepts a `:transport` option to replace the serial
+  transport, for testing without a serial port (CB-331)
+
 ### Fixed
 
 - Replies whose checksum or CRC does not match their contents are now

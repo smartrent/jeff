@@ -17,11 +17,16 @@ defmodule Jeff.ACU do
           | {:serial_port, String.t()}
           | {:controlling_process, Process.dest()}
           | {:transport_opts, Transport.opts()}
+          | {:transport, module()}
 
   @type device_opt() :: {:check_scheme, atom()}
 
   @doc """
   Start the ACU process.
+
+  `:transport` replaces the serial transport and is intended for tests. The
+  module must provide `start_link(serial_port, transport_opts)` and start a
+  process that handles the same calls as `Jeff.Transport`.
   """
   @spec start_link([start_opt()]) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -83,7 +88,8 @@ defmodule Jeff.ACU do
     controlling_process = Keyword.get(opts, :controlling_process)
     serial_port = Keyword.get(opts, :serial_port, "/dev/ttyUSB0")
     transport_opts = Keyword.get(opts, :transport_opts, [])
-    {:ok, conn} = Transport.start_link(serial_port, transport_opts)
+    transport = Keyword.get(opts, :transport, Transport)
+    {:ok, conn} = transport.start_link(serial_port, transport_opts)
 
     state = Bus.new()
     state = %{state | conn: conn, controlling_process: controlling_process}
