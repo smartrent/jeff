@@ -87,4 +87,54 @@ defmodule MessageTest do
   test "decode message with mac" do
     _message = Message.decode(<<83, 129, 14, 0, 15, 2, 22, 64, 12, 73, 225, 102, 51, 242>>)
   end
+
+  describe "valid_check?/1" do
+    # Examples from test/error_checks_test.exs
+    @crc_frame Base.decode16!("537F0D00046E00802500006E38")
+    @checksum_frame Base.decode16!("537F0C00006E00802500000F")
+
+    test "accepts frames whose check bytes match" do
+      assert Message.valid_check?(@crc_frame)
+      assert Message.valid_check?(@checksum_frame)
+    end
+
+    test "accepts frames built by Message.new/2" do
+      for check_scheme <- [:crc, :checksum] do
+        device = Device.new(address: 0x23, check_scheme: check_scheme)
+        %{bytes: bytes} = Message.new(device, Command.new(0x23, POLL))
+        assert Message.valid_check?(bytes)
+      end
+    end
+
+    test "accepts a checksum frame whose byte sum is a multiple of 256" do
+      # 0x53 + 0x2D + 0x07 + 0x00 + 0x00 + 0x79 = 0x100, so the checksum is 0
+      assert Message.valid_check?(<<0x53, 0x2D, 0x07, 0x00, 0x00, 0x79, 0x00>>)
+    end
+
+    test "rejects frames with a corrupted byte" do
+      for frame <- [@crc_frame, @checksum_frame] do
+        <<head::binary-size(6), byte, rest::binary>> = frame
+        refute Message.valid_check?(<<head::binary, Bitwise.bxor(byte, 0x01), rest::binary>>)
+      end
+    end
+
+    test "rejects frames with corrupted check bytes" do
+      for frame <- [@crc_frame, @checksum_frame] do
+        size = byte_size(frame) - 1
+        <<body::binary-size(^size), last>> = frame
+        refute Message.valid_check?(<<body::binary, Bitwise.bxor(last, 0xFF)>>)
+      end
+    end
+
+    test "rejects frames whose length field does not match their size" do
+      refute Message.valid_check?(@crc_frame <> <<0x00>>)
+      refute Message.valid_check?(binary_part(@crc_frame, 0, 12))
+    end
+
+    test "rejects frames that are too short or lack a start of message" do
+      refute Message.valid_check?(<<>>)
+      refute Message.valid_check?(<<0x53, 0x01, 0x05, 0x00, 0x04>>)
+      refute Message.valid_check?(<<0x00>> <> binary_part(@crc_frame, 1, 12))
+    end
+  end
 end

@@ -263,6 +263,37 @@ defmodule Jeff.Message do
     %{message | check: check}
   end
 
+  @doc """
+  Returns true when a raw frame's trailing check bytes match its contents.
+
+  The check scheme (checksum or CRC) is read from the frame's control byte.
+  The frame must be exactly as long as its length field says.
+  """
+  @spec valid_check?(binary()) :: boolean()
+  def valid_check?(<<@som, _address, length::size(16)-little, control, _rest::binary>> = bytes)
+      when byte_size(bytes) == length do
+    <<_::5, crc?::1, _::2>> = <<control>>
+    do_valid_check?(bytes, length, crc? == 1)
+  end
+
+  def valid_check?(_bytes), do: false
+
+  # Smallest frame: SOM, address, 2 length bytes, control, code, 1-2 check bytes.
+  defp do_valid_check?(bytes, length, true = _crc?) when length >= 8 do
+    body_size = length - 2
+    <<body::binary-size(^body_size), check::size(16)-little>> = bytes
+    crc(body) == check
+  end
+
+  defp do_valid_check?(bytes, length, false = _crc?) when length >= 7 do
+    body_size = length - 1
+    <<body::binary-size(^body_size), check>> = bytes
+    # checksum/1 returns 256 instead of 0 when the byte sum is a multiple of 256
+    Bitwise.band(checksum(body), 0xFF) == check
+  end
+
+  defp do_valid_check?(_bytes, _length, _crc?), do: false
+
   @spec start_of_message() :: 0x53
   def start_of_message(), do: @som
 end

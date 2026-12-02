@@ -176,7 +176,7 @@ defmodule Jeff.ACU do
     state = Bus.put_device(state, device)
 
     :ok = Transport.send(conn, bytes)
-    state = Transport.recv(conn, command.timeout) |> handle_recv(state)
+    state = recv_reply(conn, command.timeout) |> handle_recv(state)
 
     {:noreply, tick(state)}
   end
@@ -287,7 +287,25 @@ defmodule Jeff.ACU do
       {:error, :registered}
     else
       :ok = Transport.send(state.conn, bytes)
-      Transport.recv(state.conn, timeout)
+      recv_reply(state.conn, timeout)
+    end
+  end
+
+  # A frame whose checksum or CRC does not match is discarded and handled as
+  # no reply. Otherwise a corrupted frame would count as a valid reply and
+  # advance the PD's sequence number.
+  defp recv_reply(conn, timeout) do
+    case Transport.recv(conn, timeout) do
+      {:ok, bytes} = ok ->
+        if Message.valid_check?(bytes) do
+          ok
+        else
+          Logger.warning("Discarding OSDP reply with bad check bytes: #{inspect(bytes)}")
+          {:error, :timeout}
+        end
+
+      error ->
+        error
     end
   end
 

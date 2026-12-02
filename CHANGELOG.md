@@ -1,3 +1,11 @@
+## Unreleased
+
+### Fixed
+
+- Replies whose checksum or CRC does not match their contents are now
+  discarded and handled as no reply. Previously a corrupted reply counted as
+  valid and advanced the PD's sequence number (CB-331)
+
 ## [v0.6.0] - 2026-11-23
 
 **Potentially Breaking Changes**
