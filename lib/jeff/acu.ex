@@ -106,6 +106,7 @@ defmodule Jeff.ACU do
 
     resp =
       case send_data_oob(state, address, bytes, command.timeout) do
+        {:error, :bad_check} -> {:error, :timeout}
         {:error, _reason} = error -> error
         {:ok, bytes} -> {:ok, Message.decode(bytes) |> Reply.new()}
       end
@@ -126,6 +127,10 @@ defmodule Jeff.ACU do
 
         {:error, :timeout} ->
           :timeout
+
+        # Something answered at this address, so it is not free
+        {:error, :bad_check} ->
+          :error
 
         {:ok, bytes} ->
           try do
@@ -176,7 +181,12 @@ defmodule Jeff.ACU do
     state = Bus.put_device(state, device)
 
     :ok = Transport.send(conn, bytes)
-    state = recv_reply(conn, command.timeout) |> handle_recv(state)
+
+    state =
+      case recv_reply(conn, command.timeout) do
+        {:error, :bad_check} -> handle_recv({:error, :timeout}, state)
+        result -> handle_recv(result, state)
+      end
 
     {:noreply, tick(state)}
   end
@@ -291,8 +301,8 @@ defmodule Jeff.ACU do
     end
   end
 
-  # A frame whose checksum or CRC does not match is discarded and handled as
-  # no reply. Otherwise a corrupted frame would count as a valid reply and
+  # A frame whose checksum or CRC does not match is discarded. Callers handle
+  # it as no reply, so a corrupted frame does not count as a valid reply or
   # advance the PD's sequence number.
   defp recv_reply(conn, timeout) do
     case Transport.recv(conn, timeout) do
@@ -301,7 +311,7 @@ defmodule Jeff.ACU do
           ok
         else
           Logger.warning("Discarding OSDP reply with bad check bytes: #{inspect(bytes)}")
-          {:error, :timeout}
+          {:error, :bad_check}
         end
 
       error ->
