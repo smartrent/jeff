@@ -1,0 +1,57 @@
+defmodule Jeff.FakeTransport do
+  @moduledoc """
+  Stand-in for `Jeff.Transport` in tests, so a `Jeff.ACU` can run without a
+  serial port.
+
+  Start the ACU with `transport: Jeff.FakeTransport` and
+  `transport_opts: [test_pid: self()]`. On start the fake sends
+  `{:fake_transport, pid}` to the test process. It then:
+
+    * sends `{:sent, frame}` to the test process for every frame the ACU sends
+      (without the leading driver byte the real transport adds)
+    * answers each receive with the next frame queued by `push_replies/2`, or
+      with `{:error, :timeout}` when the queue is empty
+  """
+
+  use GenServer
+
+  @spec start_link(String.t(), keyword()) :: GenServer.on_start()
+  def start_link(_serial_port, opts) do
+    GenServer.start_link(__MODULE__, opts)
+  end
+
+  @doc "Queue reply frames, returned one per receive in order."
+  @spec push_replies(GenServer.server(), [binary()]) :: :ok
+  def push_replies(transport, replies) do
+    GenServer.call(transport, {:push_replies, replies})
+  end
+
+  @impl GenServer
+  def init(opts) do
+    test_pid = Keyword.fetch!(opts, :test_pid)
+    send(test_pid, {:fake_transport, self()})
+    {:ok, %{test_pid: test_pid, replies: :queue.new()}}
+  end
+
+  @impl GenServer
+  def handle_call({:push_replies, replies}, _from, state) do
+    replies = Enum.reduce(replies, state.replies, &:queue.in/2)
+    {:reply, :ok, %{state | replies: replies}}
+  end
+
+  def handle_call({:send, data}, _from, state) do
+    send(state.test_pid, {:sent, data})
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:recv, _timeout}, _from, state) do
+    case :queue.out(state.replies) do
+      {{:value, reply}, replies} -> {:reply, {:ok, reply}, %{state | replies: replies}}
+      {:empty, _replies} -> {:reply, {:error, :timeout}, state}
+    end
+  end
+
+  def handle_call(:close, _from, state) do
+    {:reply, :ok, state}
+  end
+end
