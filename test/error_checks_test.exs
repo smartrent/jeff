@@ -38,4 +38,9 @@ defmodule ErrorChecksTest do
     check = "44" |> Base.decode16!() |> :binary.decode_unsigned(:little)
     assert checksum(data) == check
   end
+
+  test "checksum is 0 when the byte sum is a multiple of 256" do
+    # 0x53 + 0x2D + 0x07 + 0x00 + 0x00 + 0x79 = 0x100
+    assert checksum(<<0x53, 0x2D, 0x07, 0x00, 0x00, 0x79>>) == 0
+  end
 end

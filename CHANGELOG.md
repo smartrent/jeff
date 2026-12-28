@@ -1,5 +1,13 @@
 ## Unreleased
 
+**Potentially Breaking Changes**
+
+A PD whose replies keep failing their checksum or CRC is now treated as not
+answering. Like a silent PD, it is reset to sequence number 0 after the offline
+threshold (8s), and `Jeff.Device.online?/1` returns `false` once its last valid
+reply is older than that. Previously corrupted replies counted as valid, so such
+a PD stayed online. Expect `online?/1` to change on a noisy bus.
+
 ### Added
 
 - `Jeff.ACU.start_link/1` accepts a `:transport` option to replace the serial
@@ -13,6 +21,8 @@
 - A corrupted reply now makes `Jeff.ACU.send_command_oob/4` return
   `{:error, :timeout}` and `Jeff.ACU.check_address/2` return `:error`.
   Previously both could treat the corrupted reply as a real one (CB-331)
+- `Jeff.ErrorChecks.checksum/1` now returns 0 instead of 256 when the byte sum
+  is a multiple of 256. Frames on the wire were already correct (CB-331)
 
 ## [v0.6.0] - 2026-11-23
 

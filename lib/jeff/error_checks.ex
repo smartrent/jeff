@@ -9,7 +9,7 @@ defmodule Jeff.ErrorChecks do
     :cerlc.calc_crc(data, crc_defn)
   end
 
-  @spec checksum(binary()) :: pos_integer()
+  @spec checksum(binary()) :: 0..255
   def checksum(data) when is_binary(data) do
     <<i <- data>>
     |> for(do: i)
@@ -17,5 +17,6 @@ defmodule Jeff.ErrorChecks do
     |> band(0xFF)
     |> Kernel.-(256)
     |> Kernel.-()
+    |> band(0xFF)
   end
 end

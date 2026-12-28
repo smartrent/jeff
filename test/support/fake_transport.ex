@@ -51,6 +51,11 @@ defmodule Jeff.FakeTransport do
     end
   end
 
+  # Accepted so Jeff.enable_trace/2 and Jeff.disable_trace/1 work; nothing is traced
+  def handle_call({:set_trace, _enabled?, _opts}, _from, state) do
+    {:reply, :ok, state}
+  end
+
   def handle_call(:close, _from, state) do
     {:reply, :ok, state}
   end

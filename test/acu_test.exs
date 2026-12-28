@@ -74,6 +74,14 @@ defmodule ACUTest do
     end
   end
 
+  describe "tracing with FakeTransport" do
+    test "enable_trace/2 and disable_trace/1 do not crash the ACU", ctx do
+      assert Jeff.enable_trace(ctx.acu) == :ok
+      assert Jeff.disable_trace(ctx.acu) == :ok
+      assert Process.alive?(ctx.acu)
+    end
+  end
+
   # Sequence numbers of the next `count` frames the ACU sends
   defp sent_sequences(count) do
     for _ <- 1..count do
@@ -92,7 +100,7 @@ defmodule ACUTest do
 
     case check_scheme do
       :crc -> body <> <<ErrorChecks.crc(body)::size(16)-little>>
-      :checksum -> body <> <<ErrorChecks.checksum(body) &&& 0xFF>>
+      :checksum -> body <> <<ErrorChecks.checksum(body)>>
     end
   end
 
