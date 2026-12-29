@@ -2,14 +2,32 @@ defmodule Jeff.Reply.ErrorCode do
   @moduledoc """
   Negative Acknowledge – Error Response
 
-  OSDP v2.2 Specification Reference: 7.3
+  OSDP v2.2 Specification Reference: 7.3 (Tables 46 and 47)
+
+  The osdp_NAK reply data field carries the error code in byte 0, optionally
+  followed by bytes 1–N of additional data for error codes that define it
+  (for example, `0x09` "Unable to process command record" may carry an array
+  of completion codes).
+
+  Fields:
+
+    * `:code` - the error code from byte 0. `nil` when the PD sent a NAK with
+      an empty data field, which the spec does not allow but some PDs do.
+      The `Jeff` command functions treat an empty NAK as an error, like any
+      other NAK. `Jeff.file_transfer` is the exception: it returns the bare
+      `%ErrorCode{}` on any NAK.
+    * `:description` - human readable description of `:code`, or `nil` if the
+      code is unknown or missing.
+    * `:data` - any bytes after the error code, kept as-is. `<<>>` when the PD
+      sent only the error code.
   """
 
-  defstruct [:code, :description]
+  defstruct [:code, :description, data: <<>>]
 
   @type t :: %__MODULE__{
-          code: integer(),
-          description: String.t()
+          code: byte() | nil,
+          description: String.t() | nil,
+          data: binary()
         }
 
   @description %{
@@ -25,13 +43,20 @@ defmodule Jeff.Reply.ErrorCode do
     0x09 => "Unable to process command record"
   }
 
-  @spec new(0..9) :: t()
-  def new(code) do
-    %__MODULE__{code: code, description: description(code)}
+  @spec new(byte() | nil, binary()) :: t()
+  def new(code, data \\ <<>>) do
+    %__MODULE__{code: code, description: description(code), data: data}
   end
 
-  @spec decode(<<_::8>>) :: t()
-  def decode(<<code>>), do: new(code)
+  @doc """
+  Decode an osdp_NAK reply data field.
+
+  Byte 0 is the error code and any remaining bytes are kept in `:data`. An
+  empty (or missing) data field decodes to a `nil` code.
+  """
+  @spec decode(binary() | nil) :: t()
+  def decode(<<code, data::binary>>), do: new(code, data)
+  def decode(empty) when empty in [<<>>, nil], do: new(nil)
 
   defp description(code), do: @description[code]
 end

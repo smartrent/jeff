@@ -1,3 +1,16 @@
+## Unreleased
+
+### Fixed
+
+- osdp_NAK replies with additional error data (OSDP 2.2 §7.3, e.g. `0x09`
+  completion codes) or an empty data field no longer crash the ACU process.
+  `Jeff.Reply.ErrorCode` now has a `:data` field holding any bytes after the
+  error code (`<<>>` if none). An empty NAK decodes to `code: nil`, and the
+  `Jeff` command functions (`id_report/2`, `capabilities/2`,
+  `local_status/2`, `set_led/3`, `set_buzzer/3`, `set_com/3`,
+  `input_status/2`, `output_status/2`, `mfg/3`) return it as
+  `{:error, %ErrorCode{}}` like any other NAK. (CB-316)
+
 ## [v0.5.2] - 2025-09-30
 
 ### Added

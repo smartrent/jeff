@@ -257,7 +257,10 @@ defmodule Jeff do
 
   defp call_progress_callback(_progress_callback, _packet_num, _total_packets), do: :ok
 
-  defp handle_reply({:ok, %{data: %ErrorCode{code: code} = data}}) when code > 0,
+  # Any NAK other than "No error" is an error, including an empty NAK (nil
+  # code). `!=` states this directly instead of relying on term ordering
+  # (`nil > 0` is also true).
+  defp handle_reply({:ok, %{data: %ErrorCode{code: code} = data}}) when code != 0,
     do: {:error, data}
 
   defp handle_reply({:ok, %{data: data}}), do: data

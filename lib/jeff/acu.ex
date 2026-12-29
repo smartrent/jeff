@@ -85,10 +85,20 @@ defmodule Jeff.ACU do
     transport_opts = Keyword.get(opts, :transport_opts, [])
     {:ok, conn} = Transport.start_link(serial_port, transport_opts)
 
+    {:ok, init_state(conn, controlling_process)}
+  end
+
+  # Builds the initial ACU state around an already-started transport and
+  # schedules the first tick. It sends `:tick` to `self()`, so it must run in
+  # the ACU process. Public only so tests can start the real GenServer loop
+  # with a fake transport.
+  @doc false
+  @spec init_state(GenServer.server(), Process.dest() | nil) :: Bus.t()
+  def init_state(conn, controlling_process) do
     state = Bus.new()
     state = %{state | conn: conn, controlling_process: controlling_process}
 
-    {:ok, tick(state)}
+    tick(state)
   end
 
   @impl GenServer
