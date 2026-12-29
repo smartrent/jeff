@@ -10,7 +10,9 @@ a PD stayed online. Expect `online?/1` to change on a noisy bus.
 
 `Jeff.Reply.ErrorCode` has a new `:data` field, and its `:code` can now be
 `nil` (see Fixed). Code that pattern matches `%ErrorCode{}` keeps working, but
-code that assumes `:code` is always an integer must handle `nil`.
+code that assumes `:code` is always an integer must handle `nil`. A NAK with
+code `0x00` now comes back from the `Jeff` command functions as
+`{:error, %ErrorCode{}}` instead of a bare `%ErrorCode{}`.
 
 ### Added
 
