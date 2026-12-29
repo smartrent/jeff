@@ -72,5 +72,6 @@ defmodule Jeff.FakeTransport do
   end
 
   defp respond(%{responder: nil}), do: {:error, :timeout}
+  defp respond(%{last_sent: nil}), do: {:error, :timeout}
   defp respond(%{responder: responder, last_sent: frame}), do: responder.(frame)
 end

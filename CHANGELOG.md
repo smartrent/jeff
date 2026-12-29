@@ -30,11 +30,12 @@ code that assumes `:code` is always an integer must handle `nil`.
 - osdp_NAK replies with additional error data (OSDP 2.2 §7.3, e.g. `0x09`
   completion codes) or an empty data field no longer crash the ACU process.
   `Jeff.Reply.ErrorCode` now has a `:data` field holding any bytes after the
-  error code (`<<>>` if none). An empty NAK decodes to `code: nil`, and the
-  `Jeff` command functions (`id_report/2`, `capabilities/2`,
+  error code (`<<>>` if none). An empty NAK decodes to `code: nil` (CB-316)
+- The `Jeff` command functions (`id_report/2`, `capabilities/2`,
   `local_status/2`, `set_led/3`, `set_buzzer/3`, `set_com/3`,
-  `input_status/2`, `output_status/2`, `mfg/3`) return it as
-  `{:error, %ErrorCode{}}` like any other NAK (CB-316)
+  `input_status/2`, `output_status/2`, `mfg/3`) now return every NAK as
+  `{:error, %ErrorCode{}}`. Previously a NAK with code `0x00` ("No error") was
+  returned as a bare `%ErrorCode{}`, as if it were the command's reply (CB-316)
 
 ## [v0.6.0] - 2026-11-23
 
@@ -72,7 +73,6 @@ Update any stored or hard-coded vendor strings that relied on the old format.
 - A valid reply to a sequence 0 command now updates `last_valid_reply` (CB-319).
   Any reply other than NAK 0x04 counts as a valid reply, including BUSY and
   other NAKs, so a PD that answers with them is online and is not reset
->>>>>>> origin/main
 
 ## [v0.5.2] - 2025-09-30
 

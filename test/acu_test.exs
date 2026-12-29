@@ -120,12 +120,11 @@ defmodule ACUTest do
                {:error, %ErrorCode{code: nil, description: nil, data: <<>>}}
     end
 
-    # Unchanged by CB-316: only a non-zero code is turned into {:error, _}
-    test "a NAK with code 0x00 (No error) is returned bare, not as an error" do
+    test "a NAK with code 0x00 (No error) is still an error" do
       acu = start_naking_acu(<<0x00>>)
 
       assert Jeff.id_report(acu, @pd) ==
-               %ErrorCode{code: 0x00, description: "No error", data: <<>>}
+               {:error, %ErrorCode{code: 0x00, description: "No error", data: <<>>}}
     end
   end
 
@@ -140,13 +139,17 @@ defmodule ACUTest do
   # An ACU with a registered PD that ACKs every command except ID, which it
   # NAKs with `nak_data`
   defp start_naking_acu(nak_data) do
-    responder = fn <<0x53, _address, _len::size(16), control, code, _rest::binary>> ->
-      {sequence, check_scheme, _security?} = ControlInfo.decode(control)
+    responder = fn
+      <<0x53, _address, _len::size(16), control, code, _rest::binary>> ->
+        {sequence, check_scheme, _security?} = ControlInfo.decode(control)
 
-      case code do
-        @id -> {:ok, frame(sequence, @nak, nak_data, check_scheme)}
-        _other -> {:ok, frame(sequence, @ack, <<>>, check_scheme)}
-      end
+        case code do
+          @id -> {:ok, frame(sequence, @nak, nak_data, check_scheme)}
+          _other -> {:ok, frame(sequence, @ack, <<>>, check_scheme)}
+        end
+
+      _unexpected ->
+        {:error, :timeout}
     end
 
     acu =
