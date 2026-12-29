@@ -16,6 +16,7 @@ defmodule Jeff.Transport do
   defstruct opts: [], port: nil, uart: nil
 
   @default_opts [active: false, speed: 9600, framing: Jeff.Framing]
+  @helper_stop_timeout 1_000
 
   @spec start_link(binary(), opts()) :: GenServer.on_start()
   def start_link(port, opts \\ []) do
@@ -35,6 +36,12 @@ defmodule Jeff.Transport do
 
   @impl Connection
   def init({port, opts}) do
+    # Trap exits so `terminate/2` runs, and stops the UART and Tracer, when the
+    # parent (the process that start_linked us, e.g. Jeff.ACU) exits. The
+    # gen_server loop handles the parent's exit signal itself and calls
+    # `terminate/2` directly, so it never reaches `handle_info/2`.
+    Process.flag(:trap_exit, true)
+
     {:ok, uart} = UART.start_link()
 
     tracer_opts =
@@ -55,40 +62,86 @@ defmodule Jeff.Transport do
 
   @impl Connection
   def connect(_, %{opts: opts, port: port, uart: uart} = s) do
-    case UART.open(uart, port, opts) do
-      :ok ->
+    case uart_call(s, fn -> UART.open(uart, port, opts) end) do
+      {:ok, :ok} ->
         {:ok, s}
 
-      {:error, reason} when reason in [:enoent, :eagain] ->
+      {:ok, {:error, reason}} when reason in [:enoent, :eagain] ->
         {:stop, describe_connect_error(reason, port, uart), s}
 
-      {:error, reason} ->
+      {:ok, {:error, reason}} ->
         log_connect_error(reason, port, uart)
         {:backoff, 1000, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
   @impl Connection
   def disconnect(info, %{uart: uart} = s) do
-    _ = UART.drain(uart)
-    :ok = UART.close(uart)
+    result =
+      with {:ok, _} <- uart_call(s, fn -> UART.drain(uart) end) do
+        uart_call(s, fn -> UART.close(uart) end)
+      end
 
-    s = %{s | uart: nil}
-
-    case info do
-      {:close, from} ->
+    case {info, result} do
+      {{:close, from}, _} ->
+        # Stop the linked helpers before replying, so they are gone by the
+        # time `close/1` returns. A `:normal` exit would not take them down
+        # through the links. A UART that is already dead does not matter here.
+        s = stop_helpers(s)
         Connection.reply(from, :ok)
         {:stop, :normal, s}
 
-      {:error, :closed} ->
-        Logger.error("Serial connection closed")
-        {:connect, :reconnect, %{s | uart: nil}}
+      # The UART died, so there is nothing to reconnect with
+      {_, {:stop, _reason, _s} = stop} ->
+        stop
 
-      {:error, reason} ->
+      # Keep the (now closed) UART pid so the reconnect reopens the same UART
+      # in place. Clearing it here used to make `connect/2` call
+      # `UART.open(nil, ...)`, which exited with `:noproc` and crashed the
+      # transport (and, through the links, the UART and the ACU). The ACU may
+      # still crash on the error itself (it matches `:ok = Transport.send/2`).
+      {{:error, :closed}, _} ->
+        Logger.error("Serial connection closed")
+        {:connect, :reconnect, s}
+
+      {{:error, reason}, _} ->
         Logger.error("Serial connection error: #{inspect(reason)}")
-        {:connect, :reconnect, %{s | uart: nil}}
+        {:connect, :reconnect, s}
     end
   end
+
+  @impl Connection
+  def terminate(_reason, s) do
+    _ = stop_helpers(s)
+    :ok
+  end
+
+  # Exits from the parent never get here (see `init/1`). This only sees exits
+  # from the UART, the Tracer, or any other process linked to the transport.
+  #
+  # A `:normal` Tracer exit is ignored, as it was before trap_exit. Any UART
+  # exit, including `:normal` (which only happens if something else stops it),
+  # stops the transport with `{:shutdown, {:uart_exit, reason}}`, since it
+  # cannot work without it. Links propagate a `{:shutdown, _}` exit, so the ACU
+  # goes down right away instead of holding a dead transport, and gen_server
+  # does not log it as a crash. Any other exit stops the transport with that
+  # reason. That keeps the pre-trap_exit behaviour for abnormal exits, but a
+  # `:normal` exit from any linked process other than the Tracer now also
+  # stops the transport (nothing else links to it today). `terminate/2` still
+  # stops the helpers. `stop_helpers/1` unlinks each helper before stopping
+  # it, so it never triggers these clauses.
+  @impl Connection
+  def handle_info({:EXIT, pid, :normal}, %{tracer: pid} = s), do: {:noreply, s}
+
+  def handle_info({:EXIT, pid, reason}, %{uart: pid} = s),
+    do: {:stop, {:shutdown, {:uart_exit, reason}}, s}
+
+  def handle_info({:EXIT, _pid, reason}, s), do: {:stop, reason, s}
+
+  def handle_info(_msg, s), do: {:noreply, s}
 
   @impl Connection
   def handle_call(_, _, %{uart: nil} = s) do
@@ -101,26 +154,32 @@ defmodule Jeff.Transport do
     data = <<0xFF>> <> data
     if s.trace?, do: Jeff.Tracer.log(s.tracer, :tx, data)
 
-    case UART.write(uart, data) do
-      :ok ->
+    case uart_call(s, fn -> UART.write(uart, data) end) do
+      {:ok, :ok} ->
         {:reply, :ok, s}
 
-      {:error, _} = error ->
+      {:ok, {:error, _} = error} ->
         {:disconnect, error, error, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
   def handle_call({:recv, timeout}, _, %{uart: uart} = s) do
-    case UART.read(uart, timeout) do
-      {:ok, <<>>} ->
+    case uart_call(s, fn -> UART.read(uart, timeout) end) do
+      {:ok, {:ok, <<>>}} ->
         {:reply, {:error, :timeout}, s}
 
-      {:ok, bytes} = ok ->
+      {:ok, {:ok, bytes} = ok} ->
         if s.trace?, do: Jeff.Tracer.log(s.tracer, :rx, bytes)
         {:reply, ok, s}
 
-      {:error, _} = error ->
+      {:ok, {:error, _} = error} ->
         {:disconnect, error, error, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
@@ -146,15 +205,73 @@ defmodule Jeff.Transport do
         mod -> {mod, frame_opts}
       end
 
-    case UART.configure(state.uart, framing: framing) do
-      :ok ->
+    case uart_call(state, fn -> UART.configure(state.uart, framing: framing) end) do
+      {:ok, :ok} ->
         :ok = GenServer.call(state.tracer, {:configure, opts})
         {:reply, :ok, %{state | trace?: enabled?}}
 
-      err ->
+      {:ok, err} ->
         {:reply, err, state}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
+
+  # Runs a call into the UART and returns `{:ok, result}`. If the UART is dead,
+  # or dies during the call, `GenServer.call` exits instead of returning. In
+  # that case this returns the same stop that the UART's EXIT gives in
+  # `handle_info/2`. Without it, a UART that died while the transport was in a
+  # call would stop the transport, and through the link the ACU, with a raw
+  # call-exit reason. The stop does not reply to a pending caller, so a linked
+  # caller such as the ACU goes down with the transport's exit reason.
+  defp uart_call(%{uart: uart} = s, fun) do
+    {:ok, fun.()}
+  catch
+    # The UART is alive but did not answer in time. That is not a UART exit,
+    # so keep the previous behaviour and let the timeout crash the transport.
+    :exit, {:timeout, _} = reason ->
+      exit(reason)
+
+    :exit, reason ->
+      reason =
+        receive do
+          {:EXIT, ^uart, exit_reason} -> exit_reason
+        after
+          0 -> call_exit_reason(reason)
+        end
+
+      {:stop, {:shutdown, {:uart_exit, reason}}, s}
+  end
+
+  defp call_exit_reason({reason, {GenServer, :call, _}}), do: reason
+  defp call_exit_reason(reason), do: reason
+
+  # Stops the UART and Tracer processes linked to this transport. Safe to call
+  # more than once and when either process has already exited.
+  defp stop_helpers(s) do
+    :ok = stop_linked(s.uart)
+    :ok = stop_linked(s.tracer)
+    %{s | uart: nil, tracer: nil}
+  end
+
+  defp stop_linked(pid) when is_pid(pid) do
+    # Unlink first so neither a kill nor an abnormal exit of the helper can
+    # replace this transport's own exit reason.
+    Process.unlink(pid)
+    GenServer.stop(pid, :normal, @helper_stop_timeout)
+  catch
+    # Unresponsive helper: `GenServer.stop/3` exits with `{:timeout, _}`
+    :exit, {:timeout, _} ->
+      Process.exit(pid, :kill)
+      :ok
+
+    # Already dead (`:noproc`) or exited with some other reason
+    :exit, _ ->
+      :ok
+  end
+
+  defp stop_linked(_), do: :ok
 
   defp log_connect_error(reason, port, uart) do
     description = describe_connect_error(reason, port, uart)
