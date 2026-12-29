@@ -228,6 +228,11 @@ defmodule Jeff.Transport do
   defp uart_call(%{uart: uart} = s, fun) do
     {:ok, fun.()}
   catch
+    # The UART is alive but did not answer in time. That is not a UART exit,
+    # so keep the previous behaviour and let the timeout crash the transport.
+    :exit, {:timeout, _} = reason ->
+      exit(reason)
+
     :exit, reason ->
       reason =
         receive do
