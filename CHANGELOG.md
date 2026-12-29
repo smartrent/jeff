@@ -1,3 +1,23 @@
+## Unreleased
+
+### Fixed
+
+- Stopping an ACU, or closing its transport, now stops the transport's
+  `Circuits.UART` process (and its port program) and `Jeff.Tracer`. They used
+  to outlive every cleanly stopped ACU. (CB-317)
+- A serial read or write error now makes the transport reconnect in place,
+  reopening the same `Circuits.UART` process. Before, the reconnect called
+  `Circuits.UART.open/3` with a `nil` pid, which crashed the transport and,
+  through the links, the UART and the ACU. In practice the ACU may still crash
+  on such an error, because it expects `Jeff.Transport.send/2` to return `:ok`,
+  so the visible outcome can be the same. (CB-317)
+- If the transport's `Circuits.UART` process exits, the transport and the ACU
+  now exit with `{:shutdown, {:uart_exit, reason}}`. Before, an abnormal UART
+  exit took them down with its raw reason, and a `:normal` UART exit left the
+  ACU running on a dead connection until its next I/O call. Code that matches
+  on the ACU's exit reason, or supervises it as `:transient`, should account
+  for this: OTP treats `{:shutdown, _}` as a normal exit. (CB-317)
+
 ## [v0.5.2] - 2025-09-30
 
 ### Added

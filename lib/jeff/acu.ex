@@ -192,7 +192,10 @@ defmodule Jeff.ACU do
 
   @impl GenServer
   def terminate(_reason, state) do
+    # The transport may already be gone, e.g. after `Transport.close/1`
     Transport.close(state.conn)
+  catch
+    :exit, _ -> :ok
   end
 
   # Helper functions
