@@ -257,8 +257,9 @@ defmodule Jeff do
 
   defp call_progress_callback(_progress_callback, _packet_num, _total_packets), do: :ok
 
-  defp handle_reply({:ok, %{data: %ErrorCode{code: code} = data}}) when code > 0,
-    do: {:error, data}
+  # A NAK means the PD did not process the command (OSDP 2.2 §7.3), whatever
+  # its error code, including 0x00 and an empty (nil) code
+  defp handle_reply({:ok, %Reply{name: NAK, data: data}}), do: {:error, data}
 
   defp handle_reply({:ok, %{data: data}}), do: data
   defp handle_reply(err), do: err

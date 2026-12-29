@@ -4,12 +4,15 @@ defmodule ACUTest do
   import Bitwise
 
   alias Jeff.{ACU, ControlInfo, ErrorChecks, FakeTransport, Reply}
+  alias Jeff.Reply.ErrorCode
 
   # Replies with bad check bytes are logged as warnings
   @moduletag :capture_log
 
   @pd 0x01
   @ack 0x40
+  @nak 0x41
+  @id 0x61
 
   setup do
     acu =
@@ -58,6 +61,15 @@ defmodule ACUTest do
 
       assert ACU.send_command_oob(ctx.acu, @pd, POLL) == {:error, :timeout}
     end
+
+    test "returns a NAK with additional error data without crashing the ACU", ctx do
+      FakeTransport.push_replies(ctx.transport, [frame(0, @nak, <<0x09, 0xAA>>)])
+
+      assert {:ok, %Reply{name: NAK, data: %ErrorCode{code: 0x09, data: <<0xAA>>}}} =
+               ACU.send_command_oob(ctx.acu, @pd, ID)
+
+      assert Process.alive?(ctx.acu)
+    end
   end
 
   describe "check_address/2" do
@@ -74,12 +86,82 @@ defmodule ACUTest do
     end
   end
 
+  describe "a registered PD that NAKs the ID command" do
+    test "a single-byte NAK is an error with no extra data" do
+      acu = start_naking_acu(<<0x03>>)
+
+      assert Jeff.id_report(acu, @pd) ==
+               {:error,
+                %ErrorCode{
+                  code: 0x03,
+                  description: "Unknown Command Code - Command not implemented by PD",
+                  data: <<>>
+                }}
+    end
+
+    test "a NAK with additional error data is an error and the ACU keeps working" do
+      acu = start_naking_acu(<<0x09, 0x01, 0x02, 0x03>>)
+
+      assert Jeff.id_report(acu, @pd) ==
+               {:error,
+                %ErrorCode{
+                  code: 0x09,
+                  description: "Unable to process command record",
+                  data: <<0x01, 0x02, 0x03>>
+                }}
+
+      assert {:error, %ErrorCode{code: 0x09}} = Jeff.id_report(acu, @pd)
+    end
+
+    test "a NAK with an empty data field is an error with a nil code" do
+      acu = start_naking_acu(<<>>)
+
+      assert Jeff.id_report(acu, @pd) ==
+               {:error, %ErrorCode{code: nil, description: nil, data: <<>>}}
+    end
+
+    test "a NAK with code 0x00 (No error) is still an error" do
+      acu = start_naking_acu(<<0x00>>)
+
+      assert Jeff.id_report(acu, @pd) ==
+               {:error, %ErrorCode{code: 0x00, description: "No error", data: <<>>}}
+    end
+  end
+
   describe "tracing with FakeTransport" do
     test "enable_trace/2 and disable_trace/1 do not crash the ACU", ctx do
       assert Jeff.enable_trace(ctx.acu) == :ok
       assert Jeff.disable_trace(ctx.acu) == :ok
       assert Process.alive?(ctx.acu)
     end
+  end
+
+  # An ACU with a registered PD that ACKs every command except ID, which it
+  # NAKs with `nak_data`
+  defp start_naking_acu(nak_data) do
+    responder = fn
+      <<0x53, _address, _len::size(16), control, code, _rest::binary>> ->
+        {sequence, check_scheme, _security?} = ControlInfo.decode(control)
+
+        case code do
+          @id -> {:ok, frame(sequence, @nak, nak_data, check_scheme)}
+          _other -> {:ok, frame(sequence, @ack, <<>>, check_scheme)}
+        end
+
+      _unexpected ->
+        {:error, :timeout}
+    end
+
+    acu =
+      start_supervised!(
+        {ACU, transport: FakeTransport, transport_opts: [test_pid: self(), responder: responder]},
+        id: :naking_acu,
+        restart: :temporary
+      )
+
+    assert_receive {:fake_transport, _transport}
+    ACU.add_device(acu, @pd)
+    acu
   end
 
   # Sequence numbers of the next `count` frames the ACU sends
@@ -92,11 +174,14 @@ defmodule ACUTest do
   end
 
   # An ACK reply frame from the PD with valid check bytes
-  defp reply(sequence, check_scheme \\ :crc) do
+  defp reply(sequence, check_scheme \\ :crc), do: frame(sequence, @ack, <<>>, check_scheme)
+
+  # A reply frame from the PD with valid check bytes
+  defp frame(sequence, code, data, check_scheme \\ :crc) do
     control = ControlInfo.encode(sequence, check_scheme, false)
     check_size = if check_scheme == :crc, do: 2, else: 1
-    length = 6 + check_size
-    body = <<0x53, @pd ||| 0x80, length::size(16)-little, control, @ack>>
+    length = 6 + byte_size(data) + check_size
+    body = <<0x53, @pd ||| 0x80, length::size(16)-little, control, code, data::binary>>
 
     case check_scheme do
       :crc -> body <> <<ErrorChecks.crc(body)::size(16)-little>>

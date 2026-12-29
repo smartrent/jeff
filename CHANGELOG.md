@@ -8,6 +8,12 @@ threshold (8s), and `Jeff.Device.online?/1` returns `false` once its last valid
 reply is older than that. Previously corrupted replies counted as valid, so such
 a PD stayed online. Expect `online?/1` to change on a noisy bus.
 
+`Jeff.Reply.ErrorCode` has a new `:data` field, and its `:code` can now be
+`nil` (see Fixed). Code that pattern matches `%ErrorCode{}` keeps working, but
+code that assumes `:code` is always an integer must handle `nil`. A NAK with
+code `0x00` now comes back from the `Jeff` command functions as
+`{:error, %ErrorCode{}}` instead of a bare `%ErrorCode{}`.
+
 ### Added
 
 - `Jeff.ACU.start_link/1` accepts a `:transport` option to replace the serial
@@ -23,6 +29,15 @@ a PD stayed online. Expect `online?/1` to change on a noisy bus.
   Previously both could treat the corrupted reply as a real one (CB-331)
 - `Jeff.ErrorChecks.checksum/1` now returns 0 instead of 256 when the byte sum
   is a multiple of 256. Frames on the wire were already correct (CB-331)
+- osdp_NAK replies with additional error data (OSDP 2.2 §7.3, e.g. `0x09`
+  completion codes) or an empty data field no longer crash the ACU process.
+  `Jeff.Reply.ErrorCode` now has a `:data` field holding any bytes after the
+  error code (`<<>>` if none). An empty NAK decodes to `code: nil` (CB-316)
+- The `Jeff` command functions (`id_report/2`, `capabilities/2`,
+  `local_status/2`, `set_led/3`, `set_buzzer/3`, `set_com/3`,
+  `input_status/2`, `output_status/2`, `mfg/3`) now return every NAK as
+  `{:error, %ErrorCode{}}`. Previously a NAK with code `0x00` ("No error") was
+  returned as a bare `%ErrorCode{}`, as if it were the command's reply (CB-316)
 
 ## [v0.6.0] - 2026-11-23
 

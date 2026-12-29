@@ -11,6 +11,10 @@ defmodule Jeff.FakeTransport do
       (without the leading driver byte the real transport adds)
     * answers each receive with the next frame queued by `push_replies/2`, or
       with `{:error, :timeout}` when the queue is empty
+
+  Pass `responder: fun` in `transport_opts` to answer like a PD instead. When
+  the queue is empty, each receive calls `fun` with the last frame the ACU sent
+  and replies with what it returns (`{:ok, frame}` or `{:error, :timeout}`).
   """
 
   use GenServer
@@ -30,7 +34,14 @@ defmodule Jeff.FakeTransport do
   def init(opts) do
     test_pid = Keyword.fetch!(opts, :test_pid)
     send(test_pid, {:fake_transport, self()})
-    {:ok, %{test_pid: test_pid, replies: :queue.new()}}
+
+    {:ok,
+     %{
+       last_sent: nil,
+       replies: :queue.new(),
+       responder: Keyword.get(opts, :responder),
+       test_pid: test_pid
+     }}
   end
 
   @impl GenServer
@@ -41,13 +52,13 @@ defmodule Jeff.FakeTransport do
 
   def handle_call({:send, data}, _from, state) do
     send(state.test_pid, {:sent, data})
-    {:reply, :ok, state}
+    {:reply, :ok, %{state | last_sent: data}}
   end
 
   def handle_call({:recv, _timeout}, _from, state) do
     case :queue.out(state.replies) do
       {{:value, reply}, replies} -> {:reply, {:ok, reply}, %{state | replies: replies}}
-      {:empty, _replies} -> {:reply, {:error, :timeout}, state}
+      {:empty, _replies} -> {:reply, respond(state), state}
     end
   end
 
@@ -59,4 +70,8 @@ defmodule Jeff.FakeTransport do
   def handle_call(:close, _from, state) do
     {:reply, :ok, state}
   end
+
+  defp respond(%{responder: nil}), do: {:error, :timeout}
+  defp respond(%{last_sent: nil}), do: {:error, :timeout}
+  defp respond(%{responder: responder, last_sent: frame}), do: responder.(frame)
 end
