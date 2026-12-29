@@ -17,11 +17,16 @@ defmodule Jeff.ACU do
           | {:serial_port, String.t()}
           | {:controlling_process, Process.dest()}
           | {:transport_opts, Transport.opts()}
+          | {:transport, module()}
 
   @type device_opt() :: {:check_scheme, atom()}
 
   @doc """
   Start the ACU process.
+
+  `:transport` replaces the serial transport and is intended for tests. The
+  module must provide `start_link(serial_port, transport_opts)` and start a
+  process that handles the same calls as `Jeff.Transport`.
   """
   @spec start_link([start_opt()]) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -83,22 +88,12 @@ defmodule Jeff.ACU do
     controlling_process = Keyword.get(opts, :controlling_process)
     serial_port = Keyword.get(opts, :serial_port, "/dev/ttyUSB0")
     transport_opts = Keyword.get(opts, :transport_opts, [])
-    {:ok, conn} = Transport.start_link(serial_port, transport_opts)
+    {:ok, conn} = Keyword.get(opts, :transport, Transport).start_link(serial_port, transport_opts)
 
-    {:ok, init_state(conn, controlling_process)}
-  end
-
-  # Builds the initial ACU state around an already-started transport and
-  # schedules the first tick. It sends `:tick` to `self()`, so it must run in
-  # the ACU process. Public only so tests can start the real GenServer loop
-  # with a fake transport.
-  @doc false
-  @spec init_state(GenServer.server(), Process.dest() | nil) :: Bus.t()
-  def init_state(conn, controlling_process) do
     state = Bus.new()
     state = %{state | conn: conn, controlling_process: controlling_process}
 
-    tick(state)
+    {:ok, tick(state)}
   end
 
   @impl GenServer
@@ -116,6 +111,7 @@ defmodule Jeff.ACU do
 
     resp =
       case send_data_oob(state, address, bytes, command.timeout) do
+        {:error, :bad_check} -> {:error, :timeout}
         {:error, _reason} = error -> error
         {:ok, bytes} -> {:ok, Message.decode(bytes) |> Reply.new()}
       end
@@ -136,6 +132,11 @@ defmodule Jeff.ACU do
 
         {:error, :timeout} ->
           :timeout
+
+        # Something answered at this address, but the reply was corrupted, so
+        # whether a usable device is there cannot be determined
+        {:error, :bad_check} ->
+          :error
 
         {:ok, bytes} ->
           try do
@@ -186,7 +187,12 @@ defmodule Jeff.ACU do
     state = Bus.put_device(state, device)
 
     :ok = Transport.send(conn, bytes)
-    state = Transport.recv(conn, command.timeout) |> handle_recv(state)
+
+    state =
+      case recv_reply(conn, command.timeout) do
+        {:error, :bad_check} -> handle_recv({:error, :timeout}, state)
+        result -> handle_recv(result, state)
+      end
 
     {:noreply, tick(state)}
   end
@@ -221,12 +227,8 @@ defmodule Jeff.ACU do
     Bus.put_device(state, device)
   end
 
-  # NAK - unexpected sequence number
-  defp handle_reply(state, %{name: NAK, data: %Reply.ErrorCode{code: 0x04}}) do
-    device = Bus.current_device(state)
-    device = Device.reset(device)
-    Bus.put_device(state, device)
-  end
+  # NAK 0x04 (unexpected sequence number) is handled in Bus.tick/1, which resets
+  # the device to sequence 0 without counting the NAK as a valid reply.
 
   defp handle_reply(state, _reply), do: state
 
@@ -301,7 +303,25 @@ defmodule Jeff.ACU do
       {:error, :registered}
     else
       :ok = Transport.send(state.conn, bytes)
-      Transport.recv(state.conn, timeout)
+      recv_reply(state.conn, timeout)
+    end
+  end
+
+  # A frame whose checksum or CRC does not match is discarded. Callers handle
+  # it as no reply, so a corrupted frame does not count as a valid reply or
+  # advance the PD's sequence number.
+  defp recv_reply(conn, timeout) do
+    case Transport.recv(conn, timeout) do
+      {:ok, bytes} = ok ->
+        if Message.valid_check?(bytes) do
+          ok
+        else
+          Logger.warning("Discarding OSDP reply with bad check bytes: #{inspect(bytes)}")
+          {:error, :bad_check}
+        end
+
+      error ->
+        error
     end
   end
 
