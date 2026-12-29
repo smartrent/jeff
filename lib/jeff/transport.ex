@@ -62,43 +62,52 @@ defmodule Jeff.Transport do
 
   @impl Connection
   def connect(_, %{opts: opts, port: port, uart: uart} = s) do
-    case UART.open(uart, port, opts) do
-      :ok ->
+    case uart_call(s, fn -> UART.open(uart, port, opts) end) do
+      {:ok, :ok} ->
         {:ok, s}
 
-      {:error, reason} when reason in [:enoent, :eagain] ->
+      {:ok, {:error, reason}} when reason in [:enoent, :eagain] ->
         {:stop, describe_connect_error(reason, port, uart), s}
 
-      {:error, reason} ->
+      {:ok, {:error, reason}} ->
         log_connect_error(reason, port, uart)
         {:backoff, 1000, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
   @impl Connection
   def disconnect(info, %{uart: uart} = s) do
-    _ = UART.drain(uart)
-    :ok = UART.close(uart)
+    result =
+      with {:ok, _} <- uart_call(s, fn -> UART.drain(uart) end) do
+        uart_call(s, fn -> UART.close(uart) end)
+      end
 
-    case info do
-      {:close, from} ->
+    case {info, result} do
+      {{:close, from}, _} ->
         # Stop the linked helpers before replying, so they are gone by the
         # time `close/1` returns. A `:normal` exit would not take them down
-        # through the links.
+        # through the links. A UART that is already dead does not matter here.
         s = stop_helpers(s)
         Connection.reply(from, :ok)
         {:stop, :normal, s}
+
+      # The UART died, so there is nothing to reconnect with
+      {_, {:stop, _reason, _s} = stop} ->
+        stop
 
       # Keep the (now closed) UART pid so the reconnect reopens the same UART
       # in place. Clearing it here used to make `connect/2` call
       # `UART.open(nil, ...)`, which exited with `:noproc` and crashed the
       # transport (and, through the links, the UART and the ACU). The ACU may
       # still crash on the error itself (it matches `:ok = Transport.send/2`).
-      {:error, :closed} ->
+      {{:error, :closed}, _} ->
         Logger.error("Serial connection closed")
         {:connect, :reconnect, s}
 
-      {:error, reason} ->
+      {{:error, reason}, _} ->
         Logger.error("Serial connection error: #{inspect(reason)}")
         {:connect, :reconnect, s}
     end
@@ -145,26 +154,32 @@ defmodule Jeff.Transport do
     data = <<0xFF>> <> data
     if s.trace?, do: Jeff.Tracer.log(s.tracer, :tx, data)
 
-    case UART.write(uart, data) do
-      :ok ->
+    case uart_call(s, fn -> UART.write(uart, data) end) do
+      {:ok, :ok} ->
         {:reply, :ok, s}
 
-      {:error, _} = error ->
+      {:ok, {:error, _} = error} ->
         {:disconnect, error, error, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
   def handle_call({:recv, timeout}, _, %{uart: uart} = s) do
-    case UART.read(uart, timeout) do
-      {:ok, <<>>} ->
+    case uart_call(s, fn -> UART.read(uart, timeout) end) do
+      {:ok, {:ok, <<>>}} ->
         {:reply, {:error, :timeout}, s}
 
-      {:ok, bytes} = ok ->
+      {:ok, {:ok, bytes} = ok} ->
         if s.trace?, do: Jeff.Tracer.log(s.tracer, :rx, bytes)
         {:reply, ok, s}
 
-      {:error, _} = error ->
+      {:ok, {:error, _} = error} ->
         {:disconnect, error, error, s}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
 
@@ -190,15 +205,42 @@ defmodule Jeff.Transport do
         mod -> {mod, frame_opts}
       end
 
-    case UART.configure(state.uart, framing: framing) do
-      :ok ->
+    case uart_call(state, fn -> UART.configure(state.uart, framing: framing) end) do
+      {:ok, :ok} ->
         :ok = GenServer.call(state.tracer, {:configure, opts})
         {:reply, :ok, %{state | trace?: enabled?}}
 
-      err ->
+      {:ok, err} ->
         {:reply, err, state}
+
+      {:stop, _reason, _s} = stop ->
+        stop
     end
   end
+
+  # Runs a call into the UART and returns `{:ok, result}`. If the UART is dead,
+  # or dies during the call, `GenServer.call` exits instead of returning. In
+  # that case this returns the same stop that the UART's EXIT gives in
+  # `handle_info/2`. Without it, a UART that died while the transport was in a
+  # call would stop the transport, and through the link the ACU, with a raw
+  # call-exit reason. The stop does not reply to a pending caller, so a linked
+  # caller such as the ACU goes down with the transport's exit reason.
+  defp uart_call(%{uart: uart} = s, fun) do
+    {:ok, fun.()}
+  catch
+    :exit, reason ->
+      reason =
+        receive do
+          {:EXIT, ^uart, exit_reason} -> exit_reason
+        after
+          0 -> call_exit_reason(reason)
+        end
+
+      {:stop, {:shutdown, {:uart_exit, reason}}, s}
+  end
+
+  defp call_exit_reason({reason, {GenServer, :call, _}}), do: reason
+  defp call_exit_reason(reason), do: reason
 
   # Stops the UART and Tracer processes linked to this transport. Safe to call
   # more than once and when either process has already exited.

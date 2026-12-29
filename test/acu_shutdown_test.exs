@@ -100,6 +100,37 @@ defmodule Jeff.ACUShutdownTest do
       end)
     end
 
+    test "a UART that dies during a call stops the ACU with :uart_exit" do
+      capture_log(fn ->
+        {acu, conn, [uart, tracer]} = start_acu(@host_port)
+        Process.unlink(acu)
+        acu_ref = Process.monitor(acu)
+        test_pid = self()
+
+        # Hold the UART inside a callback so the transport's next call into it
+        # is still waiting when the UART is killed
+        spawn(fn ->
+          :sys.replace_state(uart, fn st ->
+            send(test_pid, :uart_blocked)
+            Process.sleep(10_000)
+            st
+          end)
+        end)
+
+        assert_receive :uart_blocked
+        # The caller gets no reply, so make the call from a throwaway process
+        spawn(fn -> Transport.send(conn, <<0x53>>) end)
+        await_waiting_on(conn, uart)
+
+        Process.exit(uart, :kill)
+
+        assert_receive {:DOWN, ^acu_ref, :process, ^acu, {:shutdown, {:uart_exit, :killed}}},
+                       @stop_timeout
+
+        assert_all_down([uart, conn, tracer])
+      end)
+    end
+
     test "killing the ACU stops the transport, the UART and the Tracer" do
       capture_log(fn ->
         {acu, conn, helpers} = start_acu(@host_port)
@@ -199,6 +230,21 @@ defmodule Jeff.ACUShutdownTest do
       _ ->
         Process.sleep(20)
         await_open_port_name(uart, tries - 1)
+    end
+  end
+
+  # Waits until `pid` is blocked in a GenServer.call to `target`, which shows
+  # up as a monitor on it
+  defp await_waiting_on(pid, target, tries \\ 50)
+
+  defp await_waiting_on(_pid, _target, 0), do: flunk("the call never reached the UART")
+
+  defp await_waiting_on(pid, target, tries) do
+    {:monitors, monitors} = Process.info(pid, :monitors)
+
+    unless {:process, target} in monitors do
+      Process.sleep(20)
+      await_waiting_on(pid, target, tries - 1)
     end
   end
 
